@@ -1,0 +1,24 @@
+{
+  "name": "miles_game",
+  "version": "1.0.0",
+  "description": "The Great Pickle Toss - 2-player arena brawler. 1P vs AI or 2P local.",
+  "private": true,
+  "main": "game.js",
+  "scripts": {
+    "test": "node test/smoke.js",
+    "serve": "python3 -m http.server 8765",
+    "test:headless": "node test/smoke.js"
+  },
+  "keywords": [
+    "game",
+    "arena",
+    "playwright"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "playwright": "^1.65.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

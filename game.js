@@ -124,7 +124,7 @@ const state = {
     koPending: false,
     debris: [],
     farts: [],
-    ui: { resetButton: null, modeButtons: [] }
+    ui: { resetButton: null, menuButton: null, modeButtons: [] }
 };
 
 function validateAndRepairState() {
@@ -151,6 +151,7 @@ function validateAndRepairState() {
     if (typeof state.hitStopUntil !== 'number') state.hitStopUntil = 0;
     if (typeof state.damageFlashUntil !== 'number') state.damageFlashUntil = 0;
     if (!state.ui.resetButton || typeof state.ui.resetButton !== 'object') state.ui.resetButton = null;
+    if (!state.ui.menuButton || typeof state.ui.menuButton !== 'object') state.ui.menuButton = null;
     if (!Array.isArray(state.ui.modeButtons)) state.ui.modeButtons = [];
     if (!Array.isArray(state.ui.characterButtons)) state.ui.characterButtons = [];
     if (state.mode !== '1p' && state.mode !== '2p') state.mode = '2p';
@@ -539,6 +540,23 @@ function touchScale() {
     return view.width < 560 ? 0.72 : 1;
 }
 
+// proportional UI density for narrow screens (phones). 1.0 on desktop.
+function uiScale() {
+    if (view.width < 400) return 0.6;
+    if (view.width < 480) return 0.72;
+    if (view.width < 620) return 0.84;
+    return 1;
+}
+
+function hudPanelSize() {
+    const narrow = view.width < 560;
+    return {
+        w: narrow ? Math.min(156, Math.floor((view.width - 40) / 2 - 4)) : 210,
+        h: narrow ? 54 : 64,
+        narrow
+    };
+}
+
 function touchButtonsFor() {
     const ts = touchScale();
     const list = [];
@@ -624,8 +642,8 @@ function drawTouchControls(c) {
     c.restore();
 }
 
-function buildEffKeys(index) {
-    const t = touchState[index];
+function buildEffKeys(index, touchSide) {
+    const t = touchState[touchSide != null && touchSide >= 0 ? touchSide : index];
     if (!t || !Object.keys(t).some((k) => t[k])) return keys;
     const player = state.players[index];
     if (!player) return keys;
@@ -644,11 +662,23 @@ canvas.addEventListener('pointerdown', (e) => {
     if (!isTouchPointer(e)) return;
     audio.ensure();
     touchInput.seen = true;
+    const p = canvasPointFromEvent(e);
     if (state.phase !== 'playing' && state.phase !== 'roundTransition') return;
     e.preventDefault();
-    const p = canvasPointFromEvent(e);
+
+    // menu button while paused (any touch path)
+    if (state.paused && state.ui.menuButton && p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
+        goToMainMenu();
+        return;
+    }
+
     const btn = findTouchButton(p);
-    if (!btn) return;
+    if (!btn) {
+        if (state.phase === 'roundTransition' && state.ui.menuButton && p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
+            goToMainMenu();
+        }
+        return;
+    }
     if (btn.control === 'pause') {
         togglePause();
         return;
@@ -753,6 +783,11 @@ window.addEventListener('keydown', (e) => {
         startMatch();
         return;
     }
+    if (state.phase === 'gameover' && e.key === 'Escape') {
+        e.preventDefault();
+        goToMainMenu();
+        return;
+    }
     if (e.key === 'm' || e.key === 'M') {
         audio.toggleMute();
         return;
@@ -787,6 +822,19 @@ let screenTapHandledByPointer = false;
 
 function handleScreenTap(p) {
     audio.ensure();
+
+    // paused: menu button is the only clickable thing
+    if (state.paused && state.ui.menuButton && p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
+        goToMainMenu();
+        return;
+    }
+
+    // round transition: menu button escapes to the main menu
+    if (state.phase === 'roundTransition' && state.ui.menuButton && p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
+        goToMainMenu();
+        return;
+    }
+
     if (state.phase === 'start') {
         const startBtn = state.ui.startButton;
         if (startBtn && p.x >= startBtn.x && p.x <= startBtn.x + startBtn.width && p.y >= startBtn.y && p.y <= startBtn.y + startBtn.height) {
@@ -801,11 +849,17 @@ function handleScreenTap(p) {
         startMatch();
         return;
     }
-    if (state.phase === 'gameover' && state.ui.resetButton) {
-        const btn = state.ui.resetButton;
-        if (p.x >= btn.x && p.x <= btn.x + btn.width && p.y >= btn.y && p.y <= btn.y + btn.height) {
-            audio.sfx.uiClick();
-            startMatch();
+    if (state.phase === 'gameover') {
+        if (state.ui.menuButton && p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
+            goToMainMenu();
+            return;
+        }
+        if (state.ui.resetButton) {
+            const btn = state.ui.resetButton;
+            if (p.x >= btn.x && p.x <= btn.x + btn.width && p.y >= btn.y && p.y <= btn.y + btn.height) {
+                audio.sfx.uiClick();
+                startMatch();
+            }
         }
     }
 }
@@ -817,9 +871,30 @@ canvas.addEventListener('click', (e) => {
 
 canvas.addEventListener('pointerup', (e) => {
     if (!isTouchPointer(e)) return;
-    if (state.phase !== 'start' && state.phase !== 'gameover') return;
-    screenTapHandledByPointer = true;
-    handleScreenTap(canvasPointFromEvent(e));
+    if (state.phase === 'start' || state.phase === 'gameover') {
+        screenTapHandledByPointer = true;
+        handleScreenTap(canvasPointFromEvent(e));
+        return;
+    }
+    // paused: menu tap (button handled on pointerdown as well — avoid double-fire)
+    if (state.paused) {
+        if (state.ui.menuButton) {
+            const p = canvasPointFromEvent(e);
+            if (p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
+                // already handled on pointerdown; swallow the click
+                screenTapHandledByPointer = true;
+            }
+        }
+        return;
+    }
+    // roundTransition: allow taps on the MAIN MENU button
+    if (state.phase === 'roundTransition' && state.ui.menuButton) {
+        const p = canvasPointFromEvent(e);
+        if (p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
+            screenTapHandledByPointer = true;
+            goToMainMenu();
+        }
+    }
 });
 
 canvas.addEventListener('mousemove', (e) => {
@@ -840,22 +915,34 @@ canvas.addEventListener('mousemove', (e) => {
 // ============================================================
 function generateObstacles() {
     state.obstacles = [];
+    const w = view.width, h = view.height;
+    const small = w * h < 500000; // phones
+    const zoneW = Math.min(280, w * 0.38);
+    const zoneH = Math.min(280, h * 0.34);
     const spawnZones = [
-        { x: 0, y: 0, width: 300, height: 300 },
-        { x: Math.max(0, 400 - 110), y: Math.max(0, 300 - 110), width: 270, height: 270 },
-        { x: view.width - 300, y: view.height - 300, width: 300, height: 300 }
+        // top-left spawn corner
+        { x: 0, y: 0, width: zoneW, height: zoneH },
+        // bottom-right spawn corner
+        { x: w - zoneW, y: h - zoneH, width: zoneW, height: zoneH },
+        // center band (keep combat readable)
+        { x: w / 2 - zoneW * 0.55, y: h * 0.42 - zoneH * 0.5, width: zoneW * 1.1, height: zoneH * 0.95 }
     ];
+    const target = Math.min(OBSTACLE_COUNT, Math.max(3, Math.round((w * h) / 125000)));
+    const minSize = small ? 62 : 96;
+    const maxSize = small ? 128 : 180;
+    const minH = small ? 46 : 66;
+    const maxH = small ? 92 : 130;
 
     const maxAttempts = 250;
     let attempts = 0;
-    while (state.obstacles.length < OBSTACLE_COUNT && attempts < maxAttempts) {
+    while (state.obstacles.length < target && attempts < maxAttempts) {
         attempts++;
-        const width = 100 + Math.random() * 90;
-        const height = 70 + Math.random() * 70;
+        const width = minSize + Math.random() * (maxSize - minSize);
+        const height = minH + Math.random() * (maxH - minH);
         const durability = randomInt(OBSTACLE_MIN_HP, OBSTACLE_MAX_HP);
         const candidate = {
-            x: 20 + Math.random() * Math.max(1, view.width - width - 40),
-            y: 20 + Math.random() * Math.max(1, view.height - height - 40),
+            x: 20 + Math.random() * Math.max(1, w - width - 40),
+            y: 20 + Math.random() * Math.max(1, h - height - 40),
             width, height, maxHp: durability, hp: durability,
             wobble: 0
         };
@@ -1667,14 +1754,16 @@ const comboSystem = {
         if (combo <= 0) return;
         const age = now - (state.lastComboTime[key] || 0);
         if (age > 1400) return;
-        const x = playerIndex === 0 ? view.width - 150 : 150;
-        const y = 92;
+        const narrow = view.width < 560;
+        const spreadX = narrow ? view.width * 0.3 : 150;
+        const x = playerIndex === 0 ? view.width - spreadX : spreadX;
+        const y = narrow ? 128 : 92;
         const popIn = age < 160 ? 1 + ((160 - age) / 160) * 0.6 : 1;
         const alpha = age > 900 ? clamp(1 - (age - 900) / 500, 0, 1) : 1;
         c.save();
         c.globalAlpha = alpha;
         c.translate(x, y);
-        c.scale(popIn, popIn);
+        c.scale(popIn * uiScale(), popIn * uiScale());
         c.textAlign = 'center';
         c.fillStyle = '#FFD700';
         c.font = 'bold 26px monospace';
@@ -2193,10 +2282,15 @@ function drawHeart(c, x, y, s, filled) {
 function drawPlayerPanel(c, key, label, side, isHuman, now) {
     const hp = Math.max(0, state.healths[key] || 0);
     const score = state.scores[key] || 0;
-    const wins = state.roundWins[key] || 0;
-    const panelW = 210, panelH = 64;
-    const x = side === 'left' ? 16 + safeArea.left : view.width - panelW - 16 - safeArea.right;
-    const y = 14 + safeArea.top;
+    const dims = hudPanelSize();
+    const narrow = dims.narrow;
+    const panelW = dims.w, panelH = dims.h;
+    const scale = uiScale();
+    const heartSize = narrow ? 12 : 15;
+    const heartGap = narrow ? 17 : 20;
+    const yFont = narrow ? 15 : 18;
+    const x = side === 'left' ? 12 + safeArea.left : view.width - panelW - 12 - safeArea.right;
+    const y = 10 + safeArea.top;
 
     c.save();
     c.fillStyle = 'rgba(20, 40, 20, 0.55)';
@@ -2208,30 +2302,30 @@ function drawPlayerPanel(c, key, label, side, isHuman, now) {
 
     const nameColor = key === 'benji' ? '#8fd3ff' : '#7fb4ff';
     c.fillStyle = nameColor;
-    c.font = 'bold 18px monospace';
+    c.font = 'bold ' + Math.round(yFont * scale + 3) + 'px monospace';
     c.textAlign = side === 'left' ? 'left' : 'right';
-    const tx = side === 'left' ? x + 14 : x + panelW - 14;
-    c.fillText(label, tx, y + 24);
+    const tx = side === 'left' ? x + 12 : x + panelW - 12;
+    c.fillText(label, tx, y + (narrow ? 20 : 24));
 
     // score
     c.fillStyle = '#FFD700';
-    c.font = 'bold 16px monospace';
-    const sx = side === 'left' ? x + panelW - 14 : x + 14;
+    c.font = 'bold ' + Math.round((narrow ? 14 : 16) * scale + 2) + 'px monospace';
+    const sx = side === 'left' ? x + panelW - 12 : x + 12;
     c.textAlign = side === 'left' ? 'right' : 'left';
-    c.fillText(String(score), sx, y + 24);
+    c.fillText(String(score), sx, y + (narrow ? 20 : 24));
 
     // hearts
     for (let i = 0; i < PLAYER_MAX_HEALTH; i++) {
-        const hx = side === 'left' ? x + 16 + i * 20 : x + panelW - 16 - i * 20;
-        drawHeart(c, hx, y + 34, 15, i < hp);
+        const hx = side === 'left' ? x + 12 + i * heartGap : x + panelW - 12 - i * heartGap;
+        drawHeart(c, hx, y + (narrow ? 26 : 34), heartSize, i < hp);
     }
 
     if (isHuman) {
         c.fillStyle = '#FFD700';
-        c.font = 'bold 11px monospace';
+        c.font = 'bold ' + Math.round(11 * scale + 1) + 'px monospace';
         c.textAlign = side === 'left' ? 'right' : 'left';
-        const ux = side === 'left' ? x + panelW - 14 : x + 14;
-        c.fillText('YOU', ux, y + 47);
+        const ux = side === 'left' ? x + panelW - 12 : x + 12;
+        c.fillText('YOU', ux, y + panelH - (narrow ? 6 : 8));
     }
 
     // power-up timer pill under the panel
@@ -2239,17 +2333,17 @@ function drawPlayerPanel(c, key, label, side, isHuman, now) {
     if (panelPlayer && now != null && now < panelPlayer.powerUntil) {
         const remain = (panelPlayer.powerUntil - now) / 1000;
         const frac = clamp((panelPlayer.powerUntil - now) / POWERUP_DURATION_MS, 0, 1);
-        const pillY = y + panelH + 6;
+        const pillY = y + panelH + 5;
         c.fillStyle = 'rgba(20, 40, 20, 0.7)';
-        drawRoundRect(c, x, pillY, panelW, 18, 9);
+        drawRoundRect(c, x, pillY, panelW, 17, 8);
         c.fill();
         c.fillStyle = 'rgba(255, 215, 0, 0.35)';
-        drawRoundRect(c, x, pillY, Math.max(18, panelW * frac), 18, 9);
+        drawRoundRect(c, x, pillY, Math.max(17, panelW * frac), 17, 8);
         c.fill();
         c.fillStyle = '#FFD700';
-        c.font = 'bold 10px monospace';
+        c.font = 'bold ' + Math.round(9 * scale + 1) + 'px monospace';
         c.textAlign = 'center';
-        c.fillText('POWER! ' + Math.ceil(remain) + 's', x + panelW / 2, pillY + 12.5);
+        c.fillText('POWER! ' + Math.ceil(remain) + 's', x + panelW / 2, pillY + 12);
     }
     c.restore();
 }
@@ -2265,25 +2359,33 @@ function drawHUD(c, now) {
         drawPlayerPanel(c, 'miles', 'miles', 'right', undefined, now);
     }
 
-    // center: round pips + timer
+    // center: round pips + timer (responsive position for narrow screens)
+    const dims = hudPanelSize();
+    const centerY = dims.narrow ? 10 + safeArea.top + dims.h + 26 : 44;
     const cx = view.width / 2;
-    const cy = 30 + safeArea.top;
+    const cy = centerY;
+    const centerBoxW = dims.narrow ? 148 : 180;
+    const pipR = dims.narrow ? 5 : 7;
+    const pipGap = dims.narrow ? 13 : 20;
+    const timerFont = dims.narrow ? 'bold 17px monospace' : 'bold 24px monospace';
+    const boxH = dims.narrow ? 40 : 60;
+    const boxY = centerY - (dims.narrow ? 24 : 32);
+
     c.save();
     c.fillStyle = 'rgba(20,40,20,0.55)';
-    drawRoundRect(c, cx - 90, 12 + safeArea.top, 180, 60, 12);
+    drawRoundRect(c, cx - centerBoxW / 2, boxY, centerBoxW, boxH, 12);
     c.fill();
 
     // round pips (best of 3 -> need roundsToWin wins)
-    const pipR = 7;
     for (let i = 0; i < state.roundsToWin; i++) {
         // benji pips left of center
         c.beginPath();
-        c.arc(cx - 56 + i * 20, cy, pipR, 0, Math.PI * 2);
+        c.arc(cx - (dims.narrow ? 34 : 56) + i * pipGap, cy, pipR, 0, Math.PI * 2);
         c.fillStyle = i < state.roundWins.benji ? '#8fd3ff' : 'rgba(255,255,255,0.2)';
         c.fill();
         // miles pips right of center
         c.beginPath();
-        c.arc(cx + 56 - i * 20, cy, pipR, 0, Math.PI * 2);
+        c.arc(cx + (dims.narrow ? 34 : 56) - i * pipGap, cy, pipR, 0, Math.PI * 2);
         c.fillStyle = i < state.roundWins.miles ? '#7fb4ff' : 'rgba(255,255,255,0.2)';
         c.fill();
     }
@@ -2293,9 +2395,9 @@ function drawHUD(c, now) {
     const remaining = state.gameDuration - elapsed;
     const urgent = remaining < 15;
     c.fillStyle = urgent ? '#ff7b6b' : '#fff';
-    c.font = 'bold 24px monospace';
+    c.font = timerFont;
     c.textAlign = 'center';
-    c.fillText(formatTime(remaining), cx, cy + 30);
+    c.fillText(formatTime(remaining), cx, cy + (dims.narrow ? 21 : 30));
 
     // mute indicator
     if (!isTouchDevice && audio.muted) {
@@ -2322,12 +2424,20 @@ function drawHUD(c, now) {
 // 16. Screens (start, round transition, game over)
 // ============================================================
 function getResetButtonRect() {
-    const width = 220, height = 58;
-    return { x: (view.width - width) / 2, y: view.height / 2 + 95, width, height };
+    const narrow = view.width < 560;
+    const width = Math.min(narrow ? 200 : 220, view.width - 40), height = narrow ? 48 : 58;
+    return { x: (view.width - width) / 2, y: view.height / 2 + (narrow ? 105 : 95), width, height };
+}
+
+function getMenuButtonRect() {
+    const narrow = view.width < 560;
+    const width = Math.min(narrow ? 190 : 220, view.width - 60), height = 40;
+    return { x: (view.width - width) / 2, y: view.height / 2 + (narrow ? 168 : 165), width, height };
 }
 
 function getModeButtonRects() {
-    const bw = 140, bh = 46, gap = 18;
+    const narrow = view.width < 480;
+    const bw = narrow ? 118 : 140, bh = narrow ? 40 : 46, gap = narrow ? 12 : 18;
     const total = bw * 2 + gap;
     const x0 = (view.width - total) / 2;
     const y = view.height / 2 + 14;
@@ -2338,13 +2448,15 @@ function getModeButtonRects() {
 }
 
 function getStartButtonRect(yOverride) {
-    const width = 260, height = 58;
+    const narrow = view.width < 480;
+    const width = Math.min(narrow ? 220 : 260, view.width - 32), height = narrow ? 50 : 58;
     const y = Number.isFinite(yOverride) ? yOverride : view.height / 2 + 96;
     return { x: (view.width - width) / 2, y, width, height };
 }
 
 function getOnePCharRects() {
-    const bw = 150, bh = 44, gap = 16;
+    const narrow = view.width < 480;
+    const bw = Math.min(narrow ? 124 : 150, (view.width - 52) / 2), bh = narrow ? 40 : 44, gap = narrow ? 12 : 16;
     const total = bw * 2 + gap;
     const x0 = (view.width - total) / 2;
     const y = view.height / 2 + 84;
@@ -2383,19 +2495,20 @@ function drawStartScreen(c) {
         c.fillText('Rotate your device for the best experience', cx, 38 + safeArea.top);
     }
 
+    const scale = uiScale();
     c.fillStyle = '#FFD700';
-    c.font = isTouchDevice ? 'bold 44px sans-serif' : 'bold 52px sans-serif';
+    c.font = 'bold ' + Math.round((isTouchDevice ? 42 : 50) * scale) + 'px sans-serif';
     c.fillText('The Great Pickle Toss', cx, view.height / 2 - 100);
 
     c.fillStyle = '#fff';
-    c.font = '20px monospace';
+    c.font = Math.round(20 * scale) + 'px monospace';
     if (isTouchDevice) {
         c.fillText(isOneP ? 'Playing as ' + humanName : 'Benji (left) vs Miles (right)  ·  same screen', cx, view.height / 2 - 42);
     } else {
         c.fillText(isOneP ? humanName + ' (Arrows + Space)   vs   ' + aiName + ' (AI)' : 'Benji (WASD + Space)   vs   Miles (Arrows + Enter)', cx, view.height / 2 - 42);
     }
 
-    c.font = '15px monospace';
+    c.font = Math.round(15 * scale) + 'px monospace';
     c.fillStyle = 'rgba(255,255,255,0.85)';
     c.fillText('Hold shoot to charge a bigger pickle. Aim up/down while holding.', cx, view.height / 2 - 12);
     if (isOneP && isTouchDevice) {
@@ -2414,13 +2527,13 @@ function drawStartScreen(c) {
         c.fill();
         c.stroke();
         c.fillStyle = selected ? '#3a2c05' : '#fff';
-        c.font = 'bold 17px monospace';
-        c.fillText(b.label, b.x + b.width / 2, b.y + 29);
+        c.font = 'bold ' + Math.round(17 * scale) + 'px monospace';
+        c.fillText(b.label, b.x + b.width / 2, b.y + (b.height / 2 + 6));
     });
 
     if (isOneP) {
         c.fillStyle = '#FFD700';
-        c.font = 'bold 11px monospace';
+        c.font = 'bold ' + Math.round(11 * scale + 2) + 'px monospace';
         c.fillText('WHO DO YOU PLAY AS?', cx, view.height / 2 + 74);
 
         state.ui.characterButtons = getOnePCharRects();
@@ -2433,8 +2546,8 @@ function drawStartScreen(c) {
             c.fill();
             c.stroke();
             c.fillStyle = selected ? '#3a2c05' : '#fff';
-            c.font = 'bold 16px monospace';
-            c.fillText(b.label, b.x + b.width / 2, b.y + 28);
+            c.font = 'bold ' + Math.round(16 * scale) + 'px monospace';
+            c.fillText(b.label, b.x + b.width / 2, b.y + (b.height / 2 + 5));
         });
     } else {
         state.ui.characterButtons = [];
@@ -2453,22 +2566,22 @@ function drawStartScreen(c) {
         c.globalAlpha = 1;
         c.stroke();
         c.fillStyle = '#fff';
-        c.font = 'bold 26px sans-serif';
-        c.fillText('START', btn.x + btn.width / 2, btn.y + 36);
+        c.font = 'bold ' + Math.round(26 * scale) + 'px sans-serif';
+        c.fillText('START', btn.x + btn.width / 2, btn.y + (btn.height / 2 + 9));
 
         c.fillStyle = 'rgba(255,255,255,0.65)';
-        c.font = '13px monospace';
+        c.font = Math.round(13 * scale) + 'px monospace';
         c.fillText(isOneP ? 'Pick a mode, a character, then tap START' : 'Pick a mode, then tap START', cx, isOneP ? view.height / 2 + 146 : view.height / 2 + 76);
     } else {
         state.ui.startButton = null;
         c.fillStyle = 'rgba(255,255,255,0.65)';
-        c.font = '13px monospace';
+        c.font = Math.round(13 * scale) + 'px monospace';
         c.fillText(isOneP ? 'Press 1 or 2 to pick a mode  ·  3/4 to pick who you play' : 'Press 1 or 2 to pick a mode', cx, isOneP ? view.height / 2 + 146 : view.height / 2 + 84);
 
         const blink = Math.floor(gameNow / 500) % 2 === 0;
         if (blink) {
             c.fillStyle = '#FFD700';
-            c.font = 'bold 22px monospace';
+            c.font = 'bold ' + Math.round(22 * scale) + 'px monospace';
             c.fillText('Press Enter to start', cx, isOneP ? view.height / 2 + 180 : view.height / 2 + 116);
         }
     }
@@ -2488,12 +2601,13 @@ function drawRoundTransition(c) {
     const remaining = state.roundTransitionUntil - gameNow;
     const stage = remaining > 1320 ? 0 : remaining > 880 ? 1 : remaining > 440 ? 2 : 3;
 
+    const scale = uiScale();
     if (stage === 0) {
         c.fillStyle = '#FFD700';
-        c.font = 'bold 40px sans-serif';
+        c.font = 'bold ' + Math.round(40 * scale) + 'px sans-serif';
         c.fillText(state.roundTransitionText || 'Next Round', cx, cy - 8);
         c.fillStyle = '#fff';
-        c.font = '18px sans-serif';
+        c.font = Math.round(18 * scale) + 'px sans-serif';
         c.fillText('Round ' + state.roundNumber + ' - Best of ' + (state.roundsToWin * 2 - 1), cx, cy + 34);
     } else {
         const label = stage === 1 ? '3' : stage === 2 ? '2' : '1';
@@ -2504,13 +2618,27 @@ function drawRoundTransition(c) {
         c.translate(cx, cy - 6);
         c.scale(pop, pop);
         c.fillStyle = '#FFD700';
-        c.font = 'bold 76px sans-serif';
+        c.font = 'bold ' + Math.round(76 * scale) + 'px sans-serif';
         c.fillText(label, 0, 26);
         c.restore();
         c.fillStyle = '#fff';
-        c.font = '16px monospace';
+        c.font = Math.round(16 * scale) + 'px monospace';
         c.fillText('Round ' + state.roundNumber + ' - Best of ' + (state.roundsToWin * 2 - 1), cx, cy + 58);
     }
+
+    // main menu pill (always reachable, even mid transition)
+    const menuRect = { x: cx - 78, y: 16 + safeArea.top, width: 156, height: 32 };
+    state.ui.menuButton = menuRect;
+    c.fillStyle = 'rgba(10, 20, 10, 0.6)';
+    c.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    c.lineWidth = 1.5;
+    drawRoundRect(c, menuRect.x, menuRect.y, menuRect.width, menuRect.height, 16);
+    c.fill(); c.stroke();
+    c.fillStyle = 'rgba(255,255,255,0.75)';
+    c.font = 'bold 11px monospace';
+    c.textBaseline = 'middle';
+    c.fillText('← MAIN MENU', cx, menuRect.y + menuRect.height / 2 + 1);
+    c.textBaseline = 'alphabetic';
     c.restore();
 }
 
@@ -2519,25 +2647,28 @@ function drawEndOverlay(c) {
     c.fillRect(0, 0, view.width, view.height);
 
     const cx = view.width / 2;
+    const scale = uiScale();
+    const short = view.height < 470;
     c.save();
     c.textAlign = 'center';
+
     c.fillStyle = '#FFD700';
-    c.font = 'bold 40px sans-serif';
-    c.fillText(state.gameOverTitle || 'Game Over', cx, view.height / 2 - 60);
+    c.font = 'bold ' + Math.round((short ? 34 : 40) * scale + 2) + 'px sans-serif';
+    c.fillText(state.gameOverTitle || 'Game Over', cx, view.height / 2 - (short ? 96 : 62));
 
     // winner photo if available
     const winnerKey = state.gameOverLines[0] && state._winnerKey ? state._winnerKey : null;
-    if (winnerKey && state.assets[winnerKey] && state.assets[winnerKey].complete) {
+    if (!short && winnerKey && state.assets[winnerKey] && state.assets[winnerKey].complete) {
         const img = state.assets[winnerKey];
         const aspect = img.naturalHeight / img.naturalWidth || 2;
-        const w = 120, h = w * aspect;
+        const w = 110, h = w * aspect;
         c.drawImage(img, cx - w / 2, view.height / 2 - 45 - h, w, h);
     }
 
     c.fillStyle = '#fff';
-    c.font = '20px sans-serif';
+    c.font = Math.round((short ? 16 : 19) * scale + 2) + 'px sans-serif';
     state.gameOverLines.forEach((line, i) => {
-        c.fillText(line, cx, view.height / 2 + 110 + i * 30);
+        c.fillText(line, cx, view.height / 2 + (short ? 44 : 104) + i * (short ? 26 : 30));
     });
 
     const btn = getResetButtonRect();
@@ -2549,12 +2680,16 @@ function drawEndOverlay(c) {
     c.fill();
     c.stroke();
     c.fillStyle = '#fff';
-    c.font = 'bold 24px sans-serif';
-    c.fillText('Play Again', btn.x + btn.width / 2, btn.y + 38);
+    c.font = 'bold ' + Math.round(24 * scale + 2) + 'px sans-serif';
+    c.fillText('Play Again', btn.x + btn.width / 2, btn.y + (btn.height / 2 + 9));
+
+    const menuRect = getMenuButtonRect();
+    state.ui.menuButton = menuRect;
+    drawMenuButton(c, menuRect, 'MAIN MENU');
 
     c.fillStyle = 'rgba(255,255,255,0.6)';
-    c.font = '14px monospace';
-    c.fillText(isTouchDevice ? 'or tap Play Again' : 'or press R', cx, btn.y + btn.height + 26);
+    c.font = Math.round(12 * scale + 1) + 'px monospace';
+    c.fillText(isTouchDevice ? 'or tap Play Again' : 'or press R', cx, menuRect.y + menuRect.height + 22);
     c.restore();
 }
 
@@ -2610,6 +2745,54 @@ function resetRoundState() {
         player.invulnerableUntil = gameNow + RESPAWN_INVULN_MS;
         player.powerUntil = 0;
     });
+}
+
+function goToMainMenu() {
+    clearTouchInput();
+    audio.stopMusic();
+    audio.stopAmbient();
+    audio.sfx.uiClick();
+    state.paused = false;
+    state.phase = 'start';
+    state.roundNumber = 1;
+    state.scores.benji = 0; state.scores.miles = 0;
+    state.roundWins.benji = 0; state.roundWins.miles = 0;
+    state.healths.benji = PLAYER_MAX_HEALTH; state.healths.miles = PLAYER_MAX_HEALTH;
+    state.combos.benji = 0; state.combos.miles = 0;
+    state.comboNames.benji = ''; state.comboNames.miles = '';
+    state.lastComboTime.benji = 0; state.lastComboTime.miles = 0;
+    state.projectiles = [];
+    state.particles = [];
+    state.floatingTexts = [];
+    state.debris = [];
+    state.farts = [];
+    resetCat();
+    resetPowerup();
+    state.slowMoUntil = 0;
+    state.koPending = false; state.koText = ''; state.koUntil = 0;
+    state.hitStopUntil = 0;
+    state.damageFlashUntil = 0;
+    state.gameOverTitle = ''; state.gameOverLines = [];
+    state._winnerKey = null;
+    state._goFlashUntil = 0;
+    state._countdownStage = -1;
+    state._nextHeartbeatAt = 0;
+    state.ui.resetButton = null;
+    state.ui.menuButton = null;
+    state.players.forEach((player, index) => {
+        player.powerUntil = 0;
+        player.isCharging = false;
+        player.chargeRatio = 0;
+        player.flashAlpha = 0;
+        player.squishScale = 1; player.squishTarget = 1;
+        player.invulnerableUntil = 0;
+        const intendedX = index === 0 ? 100 : view.width - 150;
+        const intendedY = index === 0 ? 100 : view.height - 150;
+        const safe = findSafePlayerPosition(intendedX, intendedY, player.width, player.height);
+        player.x = safe.x; player.y = safe.y;
+    });
+    generateObstacles();
+    applyMode();
 }
 
 function setGameOver(title, lines, winnerKey) {
@@ -2685,6 +2868,7 @@ function startMatch() {
     state.gameOverLines = [];
     state._winnerKey = null;
     state.ui.resetButton = null;
+    state.ui.menuButton = null;
     generateObstacles();
     state.startTime = gameNow;
 
@@ -2820,8 +3004,8 @@ function gameLoop(currentTime) {
                 const opponent = state.players.find((p) => p !== player);
                 if (opponent) ai.update(player, opponent, now);
             }
-            const effIndex = state.mode === '1p' ? 0 : index;
-            player.update(player.aiControl ? player.aiKeys : buildEffKeys(effIndex), now, effDt);
+            const effTouchSide = state.mode === '1p' ? 0 : index;
+            player.update(player.aiControl ? player.aiKeys : buildEffKeys(index, effTouchSide), now, effDt);
         });
 
         // projectiles
@@ -3047,21 +3231,45 @@ function gameLoop(currentTime) {
     requestAnimationFrame(gameLoop);
 }
 
+function drawMenuButton(c, rect, label) {
+    c.save();
+    c.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    c.strokeStyle = 'rgba(255,255,255,0.55)';
+    c.lineWidth = 2;
+    drawRoundRect(c, rect.x, rect.y, rect.width, rect.height, 12);
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#fff';
+    c.font = 'bold 15px monospace';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(label, rect.x + rect.width / 2, rect.y + rect.height / 2 + 1);
+    c.textBaseline = 'alphabetic';
+    c.restore();
+}
+
 function drawPauseOverlay(c) {
     c.fillStyle = 'rgba(0, 0, 0, 0.55)';
     c.fillRect(0, 0, view.width, view.height);
+    const scale = uiScale();
     c.save();
     c.textAlign = 'center';
     c.fillStyle = '#FFD700';
-    c.font = 'bold 52px sans-serif';
-    c.fillText('PAUSED', view.width / 2, view.height / 2 - 12);
+    c.font = 'bold ' + Math.round(52 * scale) + 'px sans-serif';
+    c.fillText('PAUSED', view.width / 2, view.height / 2 - 54 * scale);
     c.fillStyle = '#fff';
-    c.font = '16px monospace';
-    c.fillText(isTouchDevice ? 'Tap the ▶ button to resume' : 'Press P or Esc to resume', view.width / 2, view.height / 2 + 28);
+    c.font = Math.round(16 * scale) + 'px monospace';
+    c.fillText(isTouchDevice ? 'Tap the ▶ button to resume' : 'Press P or Esc to resume', view.width / 2, view.height / 2 - 12);
     c.fillStyle = 'rgba(255,255,255,0.65)';
-    c.font = '13px monospace';
-    c.fillText(isTouchDevice ? 'Tap the ♪ button to toggle sound' : 'M to mute', view.width / 2, view.height / 2 + 56);
+    c.font = Math.round(13 * scale) + 'px monospace';
+    c.fillText(isTouchDevice ? 'Tap the ♪ button to toggle sound' : 'M to mute', view.width / 2, view.height / 2 + 12);
     c.restore();
+
+    const menuRect = getMenuButtonRect();
+    // pause overlay positions its button a bit higher than the generic slot
+    menuRect.y = view.height / 2 + 34;
+    state.ui.menuButton = menuRect;
+    drawMenuButton(c, menuRect, 'MAIN MENU');
 }
 
 // ============================================================
@@ -3123,7 +3331,8 @@ function init() {
         _startCatRun: () => startCatRun(gameNow),
         _powerup: () => powerup,
         _startPowerupRun: () => startPowerupRun(gameNow),
-        _resetPowerup: () => resetPowerup()
+        _resetPowerup: () => resetPowerup(),
+        _setGameOver: (title, lines, winnerKey) => setGameOver(title, lines, winnerKey)
     };
     requestAnimationFrame(gameLoop);
 }
