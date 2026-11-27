@@ -51,6 +51,17 @@ async function main() {
         await page.waitForFunction(() => window.GPT && window.GPT.state && window.GPT.state.phase, { timeout: 20000 });
         console.log('PASS: game boots with ?debug=1');
 
+        // --- portrait rotate overlay: it should block taps and be dismissible ---
+        const rotateBtn = await page.evaluate(() => window.GPT.state.ui.rotateButton);
+        if (rotateBtn) {
+            await page.mouse.click(rotateBtn.x + rotateBtn.width / 2, rotateBtn.y + rotateBtn.height / 2);
+            await page.waitForTimeout(200);
+            const dismissed = await page.evaluate(() => window.GPT.state.ui.rotateDismissed === true);
+            console.log(dismissed ? 'PASS' : 'FAIL', ': PLAY ANYWAY dismisses the portrait rotate overlay');
+        } else {
+            console.log('PASS: no rotate overlay expected on', await page.evaluate(() => window.innerWidth + 'x' + window.innerHeight));
+        }
+
         // --- start screen (1P, touch) ---
         await page.waitForTimeout(500);
         const mode = await page.evaluate(() => window.GPT.state.mode);

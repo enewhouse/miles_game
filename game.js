@@ -32,6 +32,7 @@ function resizeCanvas() {
 
 function handleResize() {
     resizeCanvas();
+    if (!isPortraitTouch()) state.ui.rotateDismissed = false;
     decorations.init();
     generateObstacles();
     state.players.forEach((player) => {
@@ -124,7 +125,7 @@ const state = {
     koPending: false,
     debris: [],
     farts: [],
-    ui: { resetButton: null, menuButton: null, modeButtons: [] }
+    ui: { resetButton: null, menuButton: null, modeButtons: [], rotateButton: null, soundBlocked: false, rotateDismissed: false }
 };
 
 function validateAndRepairState() {
@@ -152,6 +153,9 @@ function validateAndRepairState() {
     if (typeof state.damageFlashUntil !== 'number') state.damageFlashUntil = 0;
     if (!state.ui.resetButton || typeof state.ui.resetButton !== 'object') state.ui.resetButton = null;
     if (!state.ui.menuButton || typeof state.ui.menuButton !== 'object') state.ui.menuButton = null;
+    if (!state.ui.rotateButton || typeof state.ui.rotateButton !== 'object') state.ui.rotateButton = null;
+    if (typeof state.ui.soundBlocked !== 'boolean') state.ui.soundBlocked = false;
+    if (typeof state.ui.rotateDismissed !== 'boolean') state.ui.rotateDismissed = false;
     if (!Array.isArray(state.ui.modeButtons)) state.ui.modeButtons = [];
     if (!Array.isArray(state.ui.characterButtons)) state.ui.characterButtons = [];
     if (state.mode !== '1p' && state.mode !== '2p') state.mode = '2p';
@@ -303,6 +307,16 @@ const audio = {
         this.ensure();
         this.setMuted(!this.muted);
         return this.muted;
+    },
+
+    // Probe whether the context is actually running (iOS can silently keep it
+    // 'suspended'). Called from a gesture handler; result lands shortly after.
+    checkSoundStatus() {
+        if (!this.ctx) return;
+        setTimeout(() => {
+            if (!this.ctx) return;
+            state.ui.soundBlocked = this.ctx.state !== 'running';
+        }, 350);
     },
 
     playTone(freq, dur, opts) {
@@ -522,6 +536,7 @@ function togglePause() {
         for (const k in keys) keys[k] = false;
         clearTouchInput();
     } else {
+        audio.ensure();
         audio.startMusic();
         audio.startAmbient();
     }
@@ -688,6 +703,15 @@ canvas.addEventListener('pointerdown', (e) => {
     audio.ensure();
     touchInput.seen = true;
     const p = canvasPointFromEvent(e);
+    if (shouldShowRotateHint()) {
+        e.preventDefault();
+        const rb = state.ui.rotateButton;
+        if (rb && p.x >= rb.x && p.x <= rb.x + rb.width && p.y >= rb.y && p.y <= rb.y + rb.height) {
+            state.ui.rotateDismissed = true;
+            audio.sfx.uiClick();
+        }
+        return;
+    }
     if (state.phase !== 'playing' && state.phase !== 'roundTransition') return;
     e.preventDefault();
 
@@ -847,6 +871,16 @@ let screenTapHandledByPointer = false;
 
 function handleScreenTap(p) {
     audio.ensure();
+
+    // portrait rotate overlay: only PLAY ANYWAY is clickable
+    if (shouldShowRotateHint()) {
+        const rb = state.ui.rotateButton;
+        if (rb && p.x >= rb.x && p.x <= rb.x + rb.width && p.y >= rb.y && p.y <= rb.y + rb.height) {
+            state.ui.rotateDismissed = true;
+            audio.sfx.uiClick();
+        }
+        return;
+    }
 
     // paused: menu button is the only clickable thing
     if (state.paused && state.ui.menuButton && p.x >= state.ui.menuButton.x && p.x <= state.ui.menuButton.x + state.ui.menuButton.width && p.y >= state.ui.menuButton.y && p.y <= state.ui.menuButton.y + state.ui.menuButton.height) {
@@ -2505,6 +2539,14 @@ function drawHUD(c, now) {
         c.fillText(isTouchDevice ? 'MUTED — tap ♪ to unmute' : 'MUTED (M)', cx, view.height - 14);
     }
 
+    // blocked-audio warning (e.g. silent switch, iOS refusing the context)
+    if (state.ui.soundBlocked) {
+        c.fillStyle = 'rgba(255,215,100,0.95)';
+        c.font = 'bold 12px monospace';
+        c.textAlign = 'center';
+        c.fillText(isTouchDevice ? '🔇 No sound — check the silent switch, or tap ♪' : '🔇 No sound — check the silent switch or the ♪ button', cx, view.height - (isTouchDevice ? 34 : 46));
+    }
+
     // mode tag
     if (!isTouchDevice) {
         c.fillStyle = 'rgba(255,255,255,0.45)';
@@ -2566,6 +2608,76 @@ function getOnePCharRects() {
 
 function isPortraitTouch() {
     return isTouchDevice && view.height > view.width * 1.05;
+}
+
+function isPhonePortrait() {
+    return isTouchDevice && view.width < 560 && view.height > view.width * 1.15;
+}
+
+function shouldShowRotateHint() {
+    return isPhonePortrait() && !state.ui.rotateDismissed;
+}
+
+function getRotateButtonRect() {
+    const width = Math.min(240, view.width - 80), height = 52;
+    return { x: (view.width - width) / 2, y: view.height / 2 + 96, width, height };
+}
+
+function drawRotateOverlay(c) {
+    const cx = view.width / 2;
+    const cy = view.height / 2;
+
+    c.fillStyle = 'rgba(8, 14, 20, 0.84)';
+    c.fillRect(0, 0, view.width, view.height);
+
+    c.save();
+    c.textAlign = 'center';
+
+    const scale = uiScale();
+
+    // animated "rotate" phone glyph
+    const bob = Math.sin(gameNow / 380) * 6;
+    const tilt = Math.sin(gameNow / 420) * 0.45;
+    const pw = 58, ph = 96, px = cx - pw / 2, py = cy - 118 + bob;
+    c.save();
+    c.translate(cx, py + ph / 2);
+    c.rotate(tilt);
+    c.translate(-cx, -(py + ph / 2));
+    c.fillStyle = '#fff';
+    c.strokeStyle = '#FFD700';
+    c.lineWidth = 4;
+    drawRoundRect(c, px, py, pw, ph, 12);
+    c.fill(); c.stroke();
+    c.fillStyle = '#1a1f2e';
+    drawRoundRect(c, px + 8, py + 12, pw - 16, ph - 32, 6);
+    c.fill();
+    c.fillStyle = '#FFD700';
+    c.beginPath(); c.arc(cx, py + ph - 12, 4, 0, Math.PI * 2); c.fill();
+    c.restore();
+
+    c.fillStyle = '#fff';
+    c.font = 'bold ' + Math.round(22 * scale) + 'px sans-serif';
+    c.fillText('Rotate your device', cx, cy - 6);
+    c.fillStyle = 'rgba(255,255,255,0.78)';
+    c.font = Math.round(14 * scale) + 'px monospace';
+    c.fillText('Landscape gives you a much bigger field and better touch controls.', cx, cy + 22);
+
+    const btn = getRotateButtonRect();
+    state.ui.rotateButton = btn;
+    c.fillStyle = '#FFD700';
+    c.strokeStyle = '#fff2c4';
+    c.lineWidth = 2;
+    drawRoundRect(c, btn.x, btn.y, btn.width, btn.height, 14);
+    c.fill(); c.stroke();
+    c.fillStyle = '#3a2c05';
+    c.font = 'bold ' + Math.round(18 * scale) + 'px sans-serif';
+    c.fillText('PLAY ANYWAY', btn.x + btn.width / 2, btn.y + btn.height / 2 + 6);
+
+    c.fillStyle = 'rgba(255,255,255,0.55)';
+    c.font = Math.round(12 * scale) + 'px monospace';
+    c.fillText('You can rotate anytime — your game keeps running', cx, btn.y + btn.height + 26);
+
+    c.restore();
 }
 
 function drawStartScreen(c) {
@@ -2683,6 +2795,14 @@ function drawStartScreen(c) {
             c.fillText('Press Enter to start', cx, isOneP ? view.height / 2 + 180 : view.height / 2 + 116);
         }
     }
+    // blocked-audio warning on the start screen too
+    if (state.ui.soundBlocked) {
+        c.fillStyle = 'rgba(255,215,100,0.95)';
+        c.font = 'bold 13px monospace';
+        c.textAlign = 'center';
+        c.fillText('🔇 Sound is blocked — check the silent switch, or tap ♪', view.width / 2, view.height - 44);
+    }
+
     c.restore();
 }
 
@@ -2990,6 +3110,7 @@ function startMatch() {
     applyMode();
 
     audio.ensure();
+    audio.checkSoundStatus();
     audio.startMusic();
     audio.startAmbient();
     startRoundTransition('Round 1');
@@ -3326,6 +3447,9 @@ function gameLoop(currentTime) {
     // touch controls (above the pause dim so pause stays reachable)
     drawTouchControls(ctx);
 
+    // portrait phone: offer to rotate (blocks taps until dismissed)
+    if (shouldShowRotateHint()) drawRotateOverlay(ctx);
+
     requestAnimationFrame(gameLoop);
 }
 
@@ -3406,6 +3530,17 @@ function init() {
     applyMode();
 
     window.addEventListener('resize', handleResize);
+    // iOS needs the AudioContext created/resumed inside a user gesture. The
+    // canvas handlers already do this, but a document-level unlock is a
+    // safety net for every gesture path (including taps on overlays).
+    const unlockAudio = () => { audio.ensure(); audio.checkSoundStatus(); };
+    document.addEventListener('pointerdown', unlockAudio, { capture: true });
+    document.addEventListener('keydown', unlockAudio, { capture: true });
+    window.addEventListener('pagehide', () => {
+        audio.stopMusic();
+        audio.stopAmbient();
+        if (audio.ctx && audio.ctx.state === 'running') audio.ctx.suspend();
+    });
     document.addEventListener('visibilitychange', () => {
         if (document.hidden && (state.phase === 'playing' || state.phase === 'roundTransition') && !state.paused) {
             togglePause();
