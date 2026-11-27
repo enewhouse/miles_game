@@ -4,15 +4,36 @@ if (parseInt(process.version.slice(1)) < 20) {
 }
 
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const http = require('http');
+const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = 8765;
 
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.css': 'text/css', '.svg': 'image/svg+xml' };
+
+function startStaticServer(root, port) {
+    return new Promise((resolve, reject) => {
+        const server = http.createServer((req, res) => {
+            const url = new URL(req.url, 'http://127.0.0.1');
+            let p = path.join(root, decodeURIComponent(url.pathname) === '/' ? '/index.html' : decodeURIComponent(url.pathname));
+            if (!p.startsWith(root)) { res.statusCode = 403; res.end(); return; }
+            fs.readFile(p, (err, data) => {
+                if (err) { res.statusCode = 404; res.end('not found'); return; }
+                res.setHeader('Content-Type', MIME[path.extname(p)] || 'application/octet-stream');
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(data);
+            });
+        });
+        server.on('error', reject);
+        server.listen(port, '127.0.0.1', () => resolve(server));
+    });
+}
+
 async function main() {
-    // start a static file server for the game directory
-    const server = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], { cwd: ROOT, stdio: 'ignore' });
+    // in-process static file server for the game directory
+    const server = await startStaticServer(ROOT, PORT);
 
     const browser = await chromium.launch();
     try {
@@ -137,7 +158,7 @@ async function main() {
         await context.close();
     } finally {
         await browser.close();
-        server.kill();
+        server.close();
     }
 }
 

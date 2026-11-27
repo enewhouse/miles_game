@@ -536,10 +536,6 @@ const touchState = [
 const touchPointers = new Map();
 const touchInput = { seen: false };
 
-function touchScale() {
-    return view.width < 560 ? 0.72 : 1;
-}
-
 // proportional UI density for narrow screens (phones). 1.0 on desktop.
 function uiScale() {
     if (view.width < 400) return 0.6;
@@ -558,36 +554,43 @@ function hudPanelSize() {
 }
 
 function touchButtonsFor() {
-    const ts = touchScale();
+    const narrow = view.width < 560;
     const list = [];
     const bottomPad = 6 + safeArea.bottom;
-    const dpadY = view.height - 118 * ts - bottomPad;
-    const offset = 58 * ts;
-    const r = 28 * ts;
-    const shootR = 36 * ts;
-    const leftCx = 92 * ts + 6 + safeArea.left;
-    const rightCx = view.width - 92 * ts - 6 - safeArea.right;
-    const shootY = view.height - 96 * ts - bottomPad;
+    const dpadR = narrow ? 26 : 32;
+    const shootR = state.mode === '2p' ? 32 : (narrow ? 38 : 44);
+    const pauseR = narrow ? 16 : 20;
+    const muteR = narrow ? 13 : 16;
+    const offset = narrow ? 46 : 54;
+    const dpadY = view.height - (narrow ? 108 : 128) - bottomPad;
+    const dpadX = narrow ? 86 : 98;
+    const leftCx = dpadX + safeArea.left;
+    const rightCx = view.width - dpadX - safeArea.right;
+    const shootY = view.height - (narrow ? 100 : 116) - bottomPad;
 
     ['up', 'down', 'left', 'right'].forEach((control) => {
         const dx = control === 'left' ? -offset : control === 'right' ? offset : 0;
         const dy = control === 'up' ? -offset : control === 'down' ? offset : 0;
-        list.push({ side: 0, control, x: leftCx + dx, y: dpadY + dy, r });
+        list.push({ side: 0, control, x: leftCx + dx, y: dpadY + dy, r: dpadR });
     });
-    list.push({ side: 0, control: 'shoot', x: leftCx + 134 * ts, y: shootY, r: shootR });
 
     if (state.mode === '2p') {
+        // each THROW sits directly above its own d-pad: no center clutter
+        list.push({ side: 0, control: 'shoot', x: leftCx, y: dpadY - offset - 70, r: shootR });
+
         ['up', 'down', 'left', 'right'].forEach((control) => {
             const dx = control === 'left' ? -offset : control === 'right' ? offset : 0;
             const dy = control === 'up' ? -offset : control === 'down' ? offset : 0;
-            list.push({ side: 1, control, x: rightCx + dx, y: dpadY + dy, r });
+            list.push({ side: 1, control, x: rightCx + dx, y: dpadY + dy, r: dpadR });
         });
-        list.push({ side: 1, control: 'shoot', x: rightCx - 134 * ts, y: shootY, r: shootR });
+        list.push({ side: 1, control: 'shoot', x: rightCx, y: dpadY - offset - 70, r: shootR });
+    } else {
+        list.push({ side: 0, control: 'shoot', x: leftCx + (narrow ? 116 : 132), y: shootY, r: shootR });
     }
 
-    const btnY = view.height - 34 - safeArea.bottom;
-    list.push({ side: -1, control: 'pause', x: view.width / 2 - 40, y: btnY, r: 20 * ts });
-    list.push({ side: -1, control: 'mute', x: view.width / 2 + 40, y: btnY, r: 16 * ts });
+    const btnY = view.height - (narrow ? 30 : 34) - safeArea.bottom;
+    list.push({ side: -1, control: 'pause', x: view.width / 2 - (narrow ? 38 : 40), y: btnY, r: pauseR });
+    list.push({ side: -1, control: 'mute', x: view.width / 2 + (narrow ? 38 : 40), y: btnY, r: muteR });
     return list;
 }
 
@@ -634,7 +637,7 @@ function drawTouchControls(c) {
         c.stroke();
         c.globalAlpha = 1;
         c.fillStyle = '#fff';
-        c.font = b.control === 'shoot' ? 'bold 11px monospace' : 'bold 15px monospace';
+        c.font = b.control === 'shoot' ? 'bold ' + Math.round(b.r * 0.42) + 'px monospace' : 'bold ' + Math.round(b.r * 0.62) + 'px sans-serif';
         c.textAlign = 'center';
         c.textBaseline = 'middle';
         c.fillText(touchLabel(b.control), b.x, b.y + 1);
