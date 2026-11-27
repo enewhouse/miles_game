@@ -610,10 +610,26 @@ function touchLabel(control) {
         case 'left': return '◀';
         case 'right': return '▶';
         case 'shoot': return 'THROW';
-        case 'pause': return state.paused ? '▶' : 'II';
+        case 'pause': return 'II';
         case 'mute': return audio.muted ? 'MUTE' : '♪';
         default: return '';
     }
+}
+
+// consistent vector arrows for every d-pad direction
+function drawArrowIcon(c, control, cx, cy, size, color) {
+    const angle = control === 'up' ? 0 : control === 'right' ? Math.PI / 2 : control === 'down' ? Math.PI : -Math.PI / 2;
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(angle);
+    c.fillStyle = color;
+    c.beginPath();
+    c.moveTo(0, -size);
+    c.lineTo(size * 0.78, size * 0.72);
+    c.lineTo(-size * 0.78, size * 0.72);
+    c.closePath();
+    c.fill();
+    c.restore();
 }
 
 function drawTouchControls(c) {
@@ -636,11 +652,17 @@ function drawTouchControls(c) {
         c.strokeStyle = pressed ? '#FFD700' : 'rgba(255,255,255,0.65)';
         c.stroke();
         c.globalAlpha = 1;
-        c.fillStyle = '#fff';
-        c.font = b.control === 'shoot' ? 'bold ' + Math.round(b.r * 0.42) + 'px monospace' : 'bold ' + Math.round(b.r * 0.62) + 'px sans-serif';
-        c.textAlign = 'center';
-        c.textBaseline = 'middle';
-        c.fillText(touchLabel(b.control), b.x, b.y + 1);
+        if (b.control === 'up' || b.control === 'down' || b.control === 'left' || b.control === 'right') {
+            drawArrowIcon(c, b.control, b.x, b.y, Math.round(b.r * 0.5), '#fff');
+        } else if (b.control === 'pause' && state.paused) {
+            drawArrowIcon(c, 'right', b.x, b.y, Math.round(b.r * 0.55), '#fff');
+        } else {
+            c.fillStyle = '#fff';
+            c.font = b.control === 'shoot' ? 'bold ' + Math.round(b.r * 0.42) + 'px monospace' : 'bold ' + Math.round(b.r * 0.55) + 'px sans-serif';
+            c.textAlign = 'center';
+            c.textBaseline = 'middle';
+            c.fillText(touchLabel(b.control), b.x, b.y + 1);
+        }
     });
     c.restore();
 }
@@ -2174,19 +2196,6 @@ class Projectile {
     }
 
     drawPickle(c) {
-        // trail
-        c.save();
-        for (let i = 0; i < this.trail.length; i++) {
-            const t = this.trail[i];
-            const a = (i / this.trail.length) * 0.25;
-            c.globalAlpha = a;
-            c.fillStyle = this.powered ? '#FFD700' : '#b6e05a';
-            c.beginPath();
-            c.arc(t.x, t.y, this.radius * (0.4 + 0.5 * (i / this.trail.length)), 0, Math.PI * 2);
-            c.fill();
-        }
-        c.restore();
-
         c.save();
         c.translate(this.x, this.y);
         c.rotate(this.angle);
@@ -2262,7 +2271,93 @@ class Projectile {
         c.restore();
     }
 
-    draw(c) { this.drawPickle(c); }
+    drawHotDog(c) {
+        c.save();
+        c.translate(this.x, this.y);
+        c.rotate(this.angle);
+        const r = this.radius;
+        const w = r * 1.5;
+        const h = r * 0.62;
+
+        // golden glow ring (same as the powered pickle)
+        c.strokeStyle = 'rgba(255,215,0,0.8)';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.arc(0, 0, r * 1.35, 0, Math.PI * 2);
+        c.stroke();
+
+        // toasted-bun back
+        c.fillStyle = '#e9c27a';
+        c.strokeStyle = '#9c6b33';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.ellipse(0, 0, w, h, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+
+        // bun front (bottom arc)
+        c.fillStyle = '#f4d68a';
+        c.beginPath();
+        c.ellipse(0, h * 0.38, w * 0.86, h * 0.52, 0, 0, Math.PI);
+        c.fill();
+
+        // sausage
+        c.fillStyle = '#d64541';
+        c.strokeStyle = '#7a241c';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.ellipse(0, -h * 0.22, w * 0.9, h * 0.44, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+
+        // mustard zigzag
+        c.strokeStyle = '#ffd700';
+        c.lineWidth = 2.6;
+        c.lineJoin = 'round';
+        c.beginPath();
+        const steps = 9;
+        for (let i = 0; i <= steps; i++) {
+            const mx = -w * 0.78 + (i / steps) * w * 1.56;
+            const my = -h * 0.22 + (i % 2 === 0 ? -1 : 1) * h * 0.33;
+            if (i === 0) c.moveTo(mx, my);
+            else c.lineTo(mx, my);
+        }
+        c.stroke();
+
+        // face (same comic style as the pickle)
+        const ex = r * 0.32, ey = -r * 0.3, er = Math.max(1.5, r * 0.13);
+        c.fillStyle = '#fff';
+        c.beginPath(); c.arc(-ex, ey, er, 0, Math.PI * 2); c.arc(ex, ey, er, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#14101c';
+        c.beginPath(); c.arc(-ex + 0.6, ey + 0.6, er * 0.45, 0, Math.PI * 2); c.arc(ex + 0.6, ey + 0.6, er * 0.45, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = '#fff';
+        c.lineWidth = 1.2;
+        c.beginPath();
+        c.arc(0, h * 0.34, r * 0.3, 0.3, Math.PI - 0.3);
+        c.stroke();
+
+        c.restore();
+    }
+
+    drawTrail(c) {
+        c.save();
+        for (let i = 0; i < this.trail.length; i++) {
+            const t = this.trail[i];
+            const a = (i / this.trail.length) * 0.25;
+            c.globalAlpha = a;
+            c.fillStyle = this.powered ? '#FFD700' : '#b6e05a';
+            c.beginPath();
+            c.arc(t.x, t.y, this.radius * (0.4 + 0.5 * (i / this.trail.length)), 0, Math.PI * 2);
+            c.fill();
+        }
+        c.restore();
+    }
+
+    draw(c) {
+        this.drawTrail(c);
+        if (this.powered) { this.drawHotDog(c); return; }
+        this.drawPickle(c);
+    }
 }
 
 // ============================================================
@@ -2402,12 +2497,12 @@ function drawHUD(c, now) {
     c.textAlign = 'center';
     c.fillText(formatTime(remaining), cx, cy + (dims.narrow ? 21 : 30));
 
-    // mute indicator
-    if (!isTouchDevice && audio.muted) {
+    // mute indicator (touch devices get a visible hint too, not just a muted ON/OFF button icon)
+    if (audio.muted) {
         c.fillStyle = 'rgba(255,255,255,0.7)';
         c.font = '12px monospace';
         c.textAlign = 'center';
-        c.fillText('MUTED (M)', cx, view.height - 14);
+        c.fillText(isTouchDevice ? 'MUTED — tap ♪ to unmute' : 'MUTED (M)', cx, view.height - 14);
     }
 
     // mode tag
