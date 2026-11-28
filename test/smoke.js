@@ -150,9 +150,12 @@ async function main() {
         await page.waitForFunction(() => window.GPT.state.phase === 'start', { timeout: 5000 });
         console.log('PASS: MAIN MENU button returns to start screen');
 
-        // --- game over screen + menu button ---
+        // --- high scores recorded when the match ends ---
         await page.evaluate(() => window.GPT._setGameOver('Miles Wins', ['Rounds: 0 - 2'], 'miles'));
         await page.waitForFunction(() => window.GPT.state.phase === 'gameover', { timeout: 5000 });
+        const hs = await page.evaluate(() => JSON.parse(localStorage.getItem('gpt_highscores') || 'null'));
+        const hsOk = hs && hs.matches >= 1 && hs.wins && hs.wins.miles >= 1;
+        console.log(hsOk ? 'PASS' : 'FAIL', ': high scores recorded (matches=' + (hs && hs.matches) + ', wins.miles=' + (hs && hs.wins && hs.wins.miles) + ')');
         const shot2 = path.join(ROOT, 'test/screenshots/gameover.png');
         await page.screenshot({ path: shot2 });
         const menuRect2 = await page.evaluate(() => window.GPT.state.ui.menuButton);

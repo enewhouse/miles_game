@@ -2800,7 +2800,19 @@ function drawStartScreen(c) {
         c.fillStyle = 'rgba(255,215,100,0.95)';
         c.font = 'bold 13px monospace';
         c.textAlign = 'center';
-        c.fillText('🔇 Sound is blocked — check the silent switch, or tap ♪', view.width / 2, view.height - 44);
+        c.fillText('🔇 Sound is blocked — check the silent switch, or tap ♪', view.width / 2, view.height - 66);
+    }
+
+    // all-time high scores (local, per this device)
+    c.fillStyle = 'rgba(255,255,255,0.7)';
+    c.font = '11px monospace';
+    c.textAlign = 'center';
+    if (highScores.matches === 0) {
+        c.fillStyle = 'rgba(255,255,255,0.5)';
+        c.fillText('Your all-time stats appear here once you finish a match', view.width / 2, view.height - 34);
+    } else {
+        c.fillText(highScoreLine(), view.width / 2, view.height - 46);
+        c.fillText(highScoreDetailLine(), view.width / 2, view.height - 30);
     }
 
     c.restore();
@@ -2908,7 +2920,78 @@ function drawEndOverlay(c) {
     c.fillStyle = 'rgba(255,255,255,0.6)';
     c.font = Math.round(12 * scale + 1) + 'px monospace';
     c.fillText(isTouchDevice ? 'or tap Play Again' : 'or press R', cx, menuRect.y + menuRect.height + 22);
+
+    // all-time record line
+    if (highScores.matches > 0) {
+        c.fillStyle = 'rgba(255,255,255,0.55)';
+        c.font = Math.round(12 * scale + 1) + 'px monospace';
+        c.fillText(highScoreLine(), cx, view.height - 22);
+    }
     c.restore();
+}
+
+// ============================================================
+// High scores (localStorage)
+// ============================================================
+const HIGH_KEY = 'gpt_highscores';
+const highScores = {
+    matches: 0,
+    wins: { benji: 0, miles: 0 },
+    best: { benji: 0, miles: 0 } // best match total points per character
+};
+
+function loadHighScores() {
+    try {
+        const raw = localStorage.getItem(HIGH_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return;
+        if (typeof parsed.matches === 'number' && Number.isFinite(parsed.matches) && parsed.matches >= 0) {
+            highScores.matches = Math.floor(parsed.matches);
+        }
+        if (parsed.wins && typeof parsed.wins === 'object') {
+            if (typeof parsed.wins.benji === 'number' && parsed.wins.benji >= 0) highScores.wins.benji = Math.floor(parsed.wins.benji);
+            if (typeof parsed.wins.miles === 'number' && parsed.wins.miles >= 0) highScores.wins.miles = Math.floor(parsed.wins.miles);
+        }
+        if (parsed.best && typeof parsed.best === 'object') {
+            if (typeof parsed.best.benji === 'number' && parsed.best.benji >= 0) highScores.best.benji = Math.floor(parsed.best.benji);
+            if (typeof parsed.best.miles === 'number' && parsed.best.miles >= 0) highScores.best.miles = Math.floor(parsed.best.miles);
+        }
+    } catch (e) { /* ignore */ }
+}
+
+function saveHighScores() {
+    try {
+        localStorage.setItem(HIGH_KEY, JSON.stringify(highScores));
+    } catch (e) { /* ignore */ }
+}
+
+// Match totals (sum of round scores across the whole match)
+const matchTotals = { benji: 0, miles: 0 };
+
+function resetMatchTotals() {
+    matchTotals.benji = 0;
+    matchTotals.miles = 0;
+}
+
+function recordMatchResult() {
+    highScores.matches++;
+    if (state._winnerKey === 'benji' || state._winnerKey === 'miles') {
+        highScores.wins[state._winnerKey]++;
+    }
+    if (matchTotals.benji > highScores.best.benji) highScores.best.benji = matchTotals.benji;
+    if (matchTotals.miles > highScores.best.miles) highScores.best.miles = matchTotals.miles;
+    saveHighScores();
+}
+
+function highScoreLine() {
+    if (!highScores.matches) return 'No matches played yet';
+    return 'ALL-TIME · Benji ' + highScores.wins.benji + 'W · Miles ' + highScores.wins.miles + 'W · ' + highScores.matches + ' matches';
+}
+
+function highScoreDetailLine() {
+    if (!highScores.matches) return '';
+    return 'Best: Benji ' + highScores.best.benji + ' pts · Miles ' + highScores.best.miles + ' pts';
 }
 
 // ============================================================
@@ -2967,6 +3050,7 @@ function resetRoundState() {
 
 function goToMainMenu() {
     clearTouchInput();
+    resetMatchTotals();
     audio.stopMusic();
     audio.stopAmbient();
     audio.sfx.uiClick();
@@ -3019,10 +3103,14 @@ function setGameOver(title, lines, winnerKey) {
     state.gameOverLines = Array.isArray(lines) ? lines : [];
     state._winnerKey = winnerKey || null;
     state.ui.resetButton = getResetButtonRect();
+    recordMatchResult();
+    saveHighScores();
 }
 
 function completeRound(winnerKey, now) {
     state.roundWins[winnerKey]++;
+    matchTotals.benji += state.scores.benji || 0;
+    matchTotals.miles += state.scores.miles || 0;
     const winnerName = winnerKey === 'benji' ? 'Benji' : 'Miles';
 
     if (state.roundWins[winnerKey] >= state.roundsToWin) {
@@ -3054,6 +3142,7 @@ function endRoundByTimeout(now) {
 function startMatch() {
     validateAndRepairState();
     clearTouchInput();
+    resetMatchTotals();
     state.roundNumber = 1;
     state.paused = false;
     state._goFlashUntil = 0;
@@ -3504,6 +3593,7 @@ function init() {
     generateObstacles();
 
     try { audio.muted = localStorage.getItem('gpt_muted') === '1'; } catch (e) {}
+    loadHighScores();
 
     state.assets.benji.src = 'Benji.png';
     state.assets.miles.src = 'Miles.png';
