@@ -56,6 +56,10 @@ const POWERUP_DURATION_MS = 10000;
 const POWERUP_SPAWN_MIN_MS = 6000;
 const POWERUP_SPAWN_MAX_MS = 14000;
 const POWERUP_COLLISION_RADIUS = 24;
+const SHIELD_DRAIN_PER_SEC = 0.5;
+const SHIELD_REGEN_PER_SEC = 0.22;
+const SHIELD_MIN_TO_START = 0.25;
+const SHIELD_BLOCK_COST = 0.15;
 const DEBUG = /[?&]debug=1/.test(window.location.search);
 const isTouchDevice = Boolean(
     (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
@@ -99,7 +103,7 @@ const state = {
     combos: { benji: 0, miles: 0 },
     comboNames: { benji: '', miles: '' },
     lastComboTime: { benji: 0, miles: 0 },
-    assets: { benji: new Image(), miles: new Image() },
+    assets: { benji: new Image(), miles: new Image(), bg: new Image() },
     roundsToWin: 2,
     gameDuration: 90, // seconds per round
     startTime: 0,
@@ -399,6 +403,10 @@ const audio = {
             audio.playNoise(0.26, { filterType: 'bandpass', filterFreq: 400, q: 1.5, gain: 0.2, slideTo: 1700 });
             audio.playTone(300, 0.26, { type: 'sine', gain: 0.14, slideTo: 950 });
         },
+        block() {
+            audio.playTone(1250, 0.07, { type: 'square', gain: 0.1, slideTo: 700 });
+            audio.playNoise(0.09, { filterType: 'highpass', filterFreq: 2400, gain: 0.2 });
+        },
         heal() {
             audio.playTone(523.25, 0.11, { type: 'triangle', gain: 0.17 });
             audio.playTone(659.25, 0.11, { type: 'triangle', gain: 0.17, when: 0.08 });
@@ -545,8 +553,8 @@ function togglePause() {
 
 // ---- touch controls ----
 const touchState = [
-    { up: false, down: false, left: false, right: false, shoot: false },
-    { up: false, down: false, left: false, right: false, shoot: false }
+    { up: false, down: false, left: false, right: false, shoot: false, block: false },
+    { up: false, down: false, left: false, right: false, shoot: false, block: false }
 ];
 const touchPointers = new Map();
 const touchInput = { seen: false };
@@ -582,6 +590,7 @@ function touchButtonsFor() {
     const leftCx = dpadX + safeArea.left;
     const rightCx = view.width - dpadX - safeArea.right;
     const shootY = view.height - (narrow ? 100 : 116) - bottomPad;
+    const blockR = Math.round(shootR * 0.72);
 
     ['up', 'down', 'left', 'right'].forEach((control) => {
         const dx = control === 'left' ? -offset : control === 'right' ? offset : 0;
@@ -591,16 +600,21 @@ function touchButtonsFor() {
 
     if (state.mode === '2p') {
         // each THROW sits directly above its own d-pad: no center clutter
-        list.push({ side: 0, control: 'shoot', x: leftCx, y: dpadY - offset - 70, r: shootR });
+        const throwY = dpadY - offset - 70;
+        list.push({ side: 0, control: 'shoot', x: leftCx, y: throwY, r: shootR });
+        list.push({ side: 0, control: 'block', x: leftCx + shootR + blockR + 10, y: throwY, r: blockR });
 
         ['up', 'down', 'left', 'right'].forEach((control) => {
             const dx = control === 'left' ? -offset : control === 'right' ? offset : 0;
             const dy = control === 'up' ? -offset : control === 'down' ? offset : 0;
             list.push({ side: 1, control, x: rightCx + dx, y: dpadY + dy, r: dpadR });
         });
-        list.push({ side: 1, control: 'shoot', x: rightCx, y: dpadY - offset - 70, r: shootR });
+        list.push({ side: 1, control: 'shoot', x: rightCx, y: throwY, r: shootR });
+        list.push({ side: 1, control: 'block', x: rightCx - shootR - blockR - 10, y: throwY, r: blockR });
     } else {
-        list.push({ side: 0, control: 'shoot', x: leftCx + (narrow ? 116 : 132), y: shootY, r: shootR });
+        const throwX = leftCx + (narrow ? 116 : 132);
+        list.push({ side: 0, control: 'shoot', x: throwX, y: shootY, r: shootR });
+        list.push({ side: 0, control: 'block', x: throwX, y: shootY - shootR - blockR - 10, r: blockR });
     }
 
     const btnY = view.height - (narrow ? 30 : 34) - safeArea.bottom;
@@ -625,6 +639,7 @@ function touchLabel(control) {
         case 'left': return '◀';
         case 'right': return '▶';
         case 'shoot': return 'THROW';
+        case 'block': return 'BLOCK';
         case 'pause': return 'II';
         case 'mute': return audio.muted ? 'MUTE' : '♪';
         default: return '';
@@ -673,7 +688,7 @@ function drawTouchControls(c) {
             drawArrowIcon(c, 'right', b.x, b.y, Math.round(b.r * 0.55), '#fff');
         } else {
             c.fillStyle = '#fff';
-            c.font = b.control === 'shoot' ? 'bold ' + Math.round(b.r * 0.42) + 'px monospace' : 'bold ' + Math.round(b.r * 0.55) + 'px sans-serif';
+            c.font = (b.control === 'shoot' || b.control === 'block') ? 'bold ' + Math.round(b.r * 0.42) + 'px monospace' : 'bold ' + Math.round(b.r * 0.55) + 'px sans-serif';
             c.textAlign = 'center';
             c.textBaseline = 'middle';
             c.fillText(touchLabel(b.control), b.x, b.y + 1);
@@ -789,12 +804,12 @@ function applyMode() {
         player.aiControl = !isHuman;
         if (isHuman) {
             player.controls = isOneP
-                ? { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', shoot: ' ' }
+                ? { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', shoot: ' ', block: 'Shift' }
                 : (index === 0
-                    ? { up: 'w', down: 's', left: 'a', right: 'd', shoot: ' ' }
-                    : { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', shoot: 'Enter' });
+                    ? { up: 'w', down: 's', left: 'a', right: 'd', shoot: ' ', block: 'q' }
+                    : { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', shoot: 'Enter', block: 'Shift' });
         } else {
-            player.controls = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', shoot: 'Enter' };
+            player.controls = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', shoot: 'Enter', block: 'Shift' };
         }
         if (player.aiControl) ai.reset(player);
     });
@@ -1026,6 +1041,12 @@ function drawObstacles(c) {
         const hpRatio = Math.max(0, obs.hp / obs.maxHp);
         c.save();
 
+        // ground shadow
+        c.fillStyle = 'rgba(0, 0, 0, 0.16)';
+        c.beginPath();
+        c.ellipse(obs.x + obs.width / 2, obs.y + obs.height + 3, obs.width * 0.52, 7, 0, 0, Math.PI * 2);
+        c.fill();
+
         // body (crate) with subtle gradient
         const grad = c.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
         if (hpRatio > 0.6) { grad.addColorStop(0, '#7a8a52'); grad.addColorStop(1, '#5d6b3e'); }
@@ -1038,6 +1059,14 @@ function drawObstacles(c) {
         c.lineWidth = 3;
         c.stroke();
 
+        // top-edge highlight for a bit of depth
+        c.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(obs.x + 8, obs.y + 2.5);
+        c.lineTo(obs.x + obs.width - 8, obs.y + 2.5);
+        c.stroke();
+
         // slats
         c.strokeStyle = 'rgba(210, 230, 180, 0.28)';
         c.lineWidth = 1.5;
@@ -1048,6 +1077,16 @@ function drawObstacles(c) {
             c.lineTo(obs.x + obs.width - 6, y);
             c.stroke();
         }
+
+        // corner bolts
+        c.fillStyle = 'rgba(0, 0, 0, 0.28)';
+        const inset = 7;
+        [[obs.x + inset, obs.y + inset], [obs.x + obs.width - inset, obs.y + inset],
+         [obs.x + inset, obs.y + obs.height - inset], [obs.x + obs.width - inset, obs.y + obs.height - inset]].forEach(([bx, by]) => {
+            c.beginPath();
+            c.arc(bx, by, 2.2, 0, Math.PI * 2);
+            c.fill();
+        });
 
         // progressive cracks as hp drops
         if (hpRatio < 1) {
@@ -1124,6 +1163,23 @@ const decorations = {
     drawBackground(c, px, py) {
         px = px || 0;
         py = py || 0;
+
+        const bg = state.assets.bg;
+        const hasBg = bg && bg.complete && bg.naturalWidth > 0;
+        if (hasBg) {
+            // cover-fit the painted arena, with a touch of parallax drift
+            const scale = Math.max(view.width / bg.naturalWidth, view.height / bg.naturalHeight) * 1.06;
+            const dw = bg.naturalWidth * scale;
+            const dh = bg.naturalHeight * scale;
+            const dx = (view.width - dw) / 2 + clamp(px, -10, 10);
+            const dy = (view.height - dh) / 2 + clamp(py, -8, 8);
+            c.drawImage(bg, dx, dy, dw, dh);
+            // gentle tint so gameplay elements stay readable on top
+            c.fillStyle = 'rgba(120, 180, 70, 0.10)';
+            c.fillRect(0, 0, view.width, view.height);
+            return;
+        }
+
         const g = c.createLinearGradient(0, 0, 0, view.height);
         g.addColorStop(0, '#cdeba6');
         g.addColorStop(0.55, '#a9d878');
@@ -1877,6 +1933,7 @@ const ai = {
             if (player.controls.left) player.aiKeys[player.controls.left] = false;
             if (player.controls.right) player.aiKeys[player.controls.right] = false;
             if (player.controls.shoot) player.aiKeys[player.controls.shoot] = false;
+            if (player.controls.block) player.aiKeys[player.controls.block] = false;
         }
         return player.aiKeys;
     },
@@ -1924,6 +1981,22 @@ const ai = {
         if (wantY > 0 && player.controls.down) k[player.controls.down] = true;
         if (wantY < 0 && player.controls.up) k[player.controls.up] = true;
 
+        // --- blocking: raise the shield when a pickle is inbound ---
+        let threat = false;
+        state.projectiles.forEach((pr) => {
+            if (!pr.isActive || pr.ownerKey === player.stateKey || pr.ignorePlayer === player.stateKey) return;
+            const pcx = player.x + player.width / 2;
+            const pcy = player.y + player.height / 2;
+            const towardMe = Math.sign(pcx - pr.x) === Math.sign(pr.vx || 1);
+            const dist = Math.hypot(pr.x - pcx, pr.y - pcy);
+            if (towardMe && dist < 220) threat = true;
+        });
+        if (threat && player.shield > 0.3) {
+            this.blockUntil = Math.max(this.blockUntil || 0, now + 450);
+        }
+        const blocking = now < (this.blockUntil || 0) && player.shield > 0.05 && Boolean(player.controls.block);
+        if (blocking && player.controls.block) k[player.controls.block] = true;
+
         // --- shooting ---
         const cooldownOver = now >= this.nextShotAt;
         if (player.isCharging) {
@@ -1938,7 +2011,7 @@ const ai = {
                 k[player.controls.shoot] = true; // keep holding
             }
         } else {
-            const wantShoot = cooldownOver && !invulnerable && adx < 560 && ady < 110;
+            const wantShoot = cooldownOver && !invulnerable && !blocking && adx < 560 && ady < 110;
             if (wantShoot) {
                 this.holdStart = now;
                 this.holdFor = 380 + Math.random() * 280;
@@ -1979,16 +2052,34 @@ class Player {
         this.aiControl = false;
         this.aiKeys = null;
         this.powerUntil = 0;
+        this.shield = 1;
+        this.isBlocking = false;
     }
 
     update(keys, now, dt) {
         const previousX = this.x;
         const previousY = this.y;
 
-        if (keys[this.controls.up]) this.y -= this.speed * dt;
-        if (keys[this.controls.down]) this.y += this.speed * dt;
-        if (keys[this.controls.left]) this.x -= this.speed * dt;
-        if (keys[this.controls.right]) this.x += this.speed * dt;
+        // blocking: hold to raise the shield; it drains while held and recharges when down
+        const blockHeld = Boolean(keys[this.controls.block]);
+        const canBlock = this.isBlocking ? this.shield > 0 : this.shield >= SHIELD_MIN_TO_START;
+        if (blockHeld && canBlock) {
+            if (this.isCharging) {
+                this.isCharging = false;
+                this.chargeRatio = 0;
+            }
+            this.isBlocking = true;
+            this.shield = Math.max(0, this.shield - (SHIELD_DRAIN_PER_SEC / 60) * dt);
+        } else {
+            this.isBlocking = false;
+            this.shield = Math.min(1, this.shield + (SHIELD_REGEN_PER_SEC / 60) * dt);
+        }
+
+        const moveSpeed = this.speed * (this.isBlocking ? 0.35 : 1);
+        if (keys[this.controls.up]) this.y -= moveSpeed * dt;
+        if (keys[this.controls.down]) this.y += moveSpeed * dt;
+        if (keys[this.controls.left]) this.x -= moveSpeed * dt;
+        if (keys[this.controls.right]) this.x += moveSpeed * dt;
 
         this.x = clamp(this.x, 0, view.width - this.width);
         this.y = clamp(this.y, 0, view.height - this.height);
@@ -2003,8 +2094,8 @@ class Player {
         const opponent = state.players.find((p) => p !== this);
         if (opponent) this.facing = opponent.x >= this.x ? 1 : -1;
 
-        // shooting: hold to charge, release to fire
-        const shootHeld = Boolean(keys[this.controls.shoot]);
+        // shooting: hold to charge, release to fire (suppressed while blocking)
+        const shootHeld = Boolean(keys[this.controls.shoot]) && !this.isBlocking;
         if (shootHeld) {
             if (!this.isCharging) {
                 this.isCharging = true;
@@ -2179,11 +2270,52 @@ class Player {
         // name tag above the sprite
         const aspect = (img.complete && img.naturalWidth > 0) ? img.naturalHeight / img.naturalWidth : 2.1;
         const spriteTop = this.y + this.height - this.spriteWidth * aspect;
+
+        // shield arc in front of the player while blocking
+        if (this.isBlocking) {
+            const shieldR = this.spriteWidth * 0.95;
+            const shieldCY = this.y + this.height / 2;
+            const base = this.facing === 1 ? 0 : Math.PI;
+            const pulse = 0.6 + 0.2 * Math.sin(now / 90);
+            c.save();
+            c.globalAlpha = pulse * alpha;
+            c.strokeStyle = '#9adcf0';
+            c.lineWidth = 5;
+            c.beginPath();
+            c.arc(cx, shieldCY, shieldR, base - 1.15, base + 1.15);
+            c.stroke();
+            c.globalAlpha = pulse * 0.25 * alpha;
+            c.fillStyle = '#9adcf0';
+            c.beginPath();
+            c.arc(cx, shieldCY, shieldR, base - 1.15, base + 1.15);
+            c.lineTo(cx, shieldCY);
+            c.closePath();
+            c.fill();
+            c.restore();
+        }
+
+        // shield meter (same slot as the charge bar; the two never show at once)
+        if (this.isBlocking || this.shield < 0.999) {
+            const barW = this.spriteWidth;
+            const barX = cx - barW / 2;
+            const barY = spriteTop - 20;
+            c.save();
+            c.globalAlpha = alpha;
+            c.fillStyle = 'rgba(0,0,0,0.5)';
+            c.fillRect(barX, barY, barW, 5);
+            c.fillStyle = this.shield >= SHIELD_MIN_TO_START ? '#9adcf0' : '#e05d5d';
+            c.fillRect(barX, barY, barW * clamp(this.shield, 0, 1), 5);
+            c.restore();
+        }
+
         c.save();
-        c.globalAlpha = 0.9;
-        c.fillStyle = '#fff';
+        c.globalAlpha = 0.95;
         c.font = 'bold 12px monospace';
         c.textAlign = 'center';
+        c.lineWidth = 3;
+        c.strokeStyle = 'rgba(20, 40, 12, 0.75)';
+        c.strokeText(this.name, cx, spriteTop - 6);
+        c.fillStyle = '#fff';
         c.fillText(this.name, cx, spriteTop - 6);
         c.restore();
 
@@ -2566,13 +2698,14 @@ function drawHUD(c, now) {
 function getResetButtonRect() {
     const narrow = view.width < 560;
     const width = Math.min(narrow ? 200 : 220, view.width - 40), height = narrow ? 48 : 58;
-    return { x: (view.width - width) / 2, y: view.height / 2 + (narrow ? 105 : 95), width, height };
+    const menuHeight = 40;
+    return { x: (view.width - width) / 2, y: view.height - 22 - menuHeight - 10 - height, width, height };
 }
 
 function getMenuButtonRect() {
     const narrow = view.width < 560;
     const width = Math.min(narrow ? 190 : 220, view.width - 60), height = 40;
-    return { x: (view.width - width) / 2, y: view.height / 2 + (narrow ? 168 : 165), width, height };
+    return { x: (view.width - width) / 2, y: view.height - 22 - height, width, height };
 }
 
 function getModeButtonRects() {
@@ -2706,8 +2839,10 @@ function drawStartScreen(c) {
     }
 
     const scale = uiScale();
-    c.fillStyle = '#FFD700';
+    c.fillStyle = 'rgba(20, 40, 10, 0.55)';
     c.font = 'bold ' + Math.round((isTouchDevice ? 42 : 50) * scale) + 'px sans-serif';
+    c.fillText('The Great Pickle Toss', cx + 3, view.height / 2 - 97);
+    c.fillStyle = '#FFD700';
     c.fillText('The Great Pickle Toss', cx, view.height / 2 - 100);
 
     c.fillStyle = '#fff';
@@ -2715,14 +2850,14 @@ function drawStartScreen(c) {
     if (isTouchDevice) {
         c.fillText(isOneP ? 'Playing as ' + humanName : 'Benji (left) vs Miles (right)  ·  same screen', cx, view.height / 2 - 42);
     } else {
-        c.fillText(isOneP ? humanName + ' (Arrows + Space)   vs   ' + aiName + ' (AI)' : 'Benji (WASD + Space)   vs   Miles (Arrows + Enter)', cx, view.height / 2 - 42);
+        c.fillText(isOneP ? humanName + ' (Arrows + Space, Shift blocks)   vs   ' + aiName + ' (AI)' : 'Benji (WASD + Space, Q blocks)   vs   Miles (Arrows + Enter, RShift blocks)', cx, view.height / 2 - 42);
     }
 
     c.font = Math.round(15 * scale) + 'px monospace';
     c.fillStyle = 'rgba(255,255,255,0.85)';
-    c.fillText('Hold shoot to charge a bigger pickle. Aim up/down while holding.', cx, view.height / 2 - 12);
+    c.fillText('Hold shoot to charge a bigger pickle. Hold BLOCK to deflect pickles.', cx, view.height / 2 - 12);
     if (isOneP && isTouchDevice) {
-        c.fillText('Tap the D-pad to move  ·  THROW to shoot', cx, view.height / 2 + 12);
+        c.fillText('Tap the D-pad to move  ·  THROW to shoot  ·  BLOCK to defend', cx, view.height / 2 + 12);
     } else {
         c.fillText('First to drain the other\'s HP wins the round. Best of ' + (state.roundsToWin * 2 - 1) + '.', cx, view.height / 2 + 12);
     }
@@ -2877,32 +3012,54 @@ function drawEndOverlay(c) {
     c.fillRect(0, 0, view.width, view.height);
 
     const cx = view.width / 2;
+    const H = view.height;
     const scale = uiScale();
-    const short = view.height < 470;
+    const short = H < 470;
     c.save();
     c.textAlign = 'center';
 
+    const titleY = short ? H * 0.13 : H * 0.15;
     c.fillStyle = '#FFD700';
     c.font = 'bold ' + Math.round((short ? 34 : 40) * scale + 2) + 'px sans-serif';
-    c.fillText(state.gameOverTitle || 'Game Over', cx, view.height / 2 - (short ? 96 : 62));
+    c.fillText(state.gameOverTitle || 'Game Over', cx, titleY);
 
-    // winner photo if available
+    const btn = getResetButtonRect();
+    const menuRect = getMenuButtonRect();
+    state.ui.resetButton = btn;
+    state.ui.menuButton = menuRect;
+
+    // winner photo card, stacked between the title and the round lines
     const winnerKey = state.gameOverLines[0] && state._winnerKey ? state._winnerKey : null;
+    let rowsTop = titleY + (short ? 36 : 52);
     if (!short && winnerKey && state.assets[winnerKey] && state.assets[winnerKey].complete) {
         const img = state.assets[winnerKey];
         const aspect = img.naturalHeight / img.naturalWidth || 2;
-        const w = 110, h = w * aspect;
-        c.drawImage(img, cx - w / 2, view.height / 2 - 45 - h, w, h);
+        const maxH = Math.max(70, btn.y - rowsTop - state.gameOverLines.length * 28 - 26);
+        let h = Math.min(190, maxH);
+        let w = h / aspect;
+        if (w > 150) { w = 150; h = w * aspect; }
+        const py = rowsTop;
+        c.save();
+        c.fillStyle = 'rgba(255, 255, 255, 0.10)';
+        drawRoundRect(c, cx - w / 2 - 8, py - 8, w + 16, h + 16, 14);
+        c.fill();
+        c.strokeStyle = 'rgba(255, 215, 0, 0.7)';
+        c.lineWidth = 2.5;
+        c.stroke();
+        c.beginPath();
+        drawRoundRect(c, cx - w / 2, py, w, h, 10);
+        c.clip();
+        c.drawImage(img, cx - w / 2, py, w, h);
+        c.restore();
+        rowsTop = py + h + 36;
     }
 
     c.fillStyle = '#fff';
     c.font = Math.round((short ? 16 : 19) * scale + 2) + 'px sans-serif';
     state.gameOverLines.forEach((line, i) => {
-        c.fillText(line, cx, view.height / 2 + (short ? 44 : 104) + i * (short ? 26 : 30));
+        c.fillText(line, cx, rowsTop + i * (short ? 26 : 30));
     });
 
-    const btn = getResetButtonRect();
-    state.ui.resetButton = btn;
     c.fillStyle = '#1f8a3b';
     c.strokeStyle = '#d6f5c3';
     c.lineWidth = 3;
@@ -2913,20 +3070,7 @@ function drawEndOverlay(c) {
     c.font = 'bold ' + Math.round(24 * scale + 2) + 'px sans-serif';
     c.fillText('Play Again', btn.x + btn.width / 2, btn.y + (btn.height / 2 + 9));
 
-    const menuRect = getMenuButtonRect();
-    state.ui.menuButton = menuRect;
     drawMenuButton(c, menuRect, 'MAIN MENU');
-
-    c.fillStyle = 'rgba(255,255,255,0.6)';
-    c.font = Math.round(12 * scale + 1) + 'px monospace';
-    c.fillText(isTouchDevice ? 'or tap Play Again' : 'or press R', cx, menuRect.y + menuRect.height + 22);
-
-    // all-time record line
-    if (highScores.matches > 0) {
-        c.fillStyle = 'rgba(255,255,255,0.55)';
-        c.font = Math.round(12 * scale + 1) + 'px monospace';
-        c.fillText(highScoreLine(), cx, view.height - 22);
-    }
     c.restore();
 }
 
@@ -3045,6 +3189,8 @@ function resetRoundState() {
         player.flashAlpha = 0;
         player.invulnerableUntil = gameNow + RESPAWN_INVULN_MS;
         player.powerUntil = 0;
+        player.shield = 1;
+        player.isBlocking = false;
     });
 }
 
@@ -3083,6 +3229,8 @@ function goToMainMenu() {
     state.ui.menuButton = null;
     state.players.forEach((player, index) => {
         player.powerUntil = 0;
+        player.shield = 1;
+        player.isBlocking = false;
         player.isCharging = false;
         player.chargeRatio = 0;
         player.flashAlpha = 0;
@@ -3194,6 +3342,8 @@ function startMatch() {
         player.flashAlpha = 0;
         player.invulnerableUntil = gameNow + RESPAWN_INVULN_MS;
         player.powerUntil = 0;
+        player.shield = 1;
+        player.isBlocking = false;
     });
 
     applyMode();
@@ -3362,7 +3512,23 @@ function gameLoop(currentTime) {
             if (!p.isActive) return;
             state.players.forEach((player, playerIndex) => {
                 if (player.stateKey === p.ownerKey || !p.isActive) return;
+                if (p.ignorePlayer === player.stateKey) return;
                 if (circleIntersectsRect(p.x, p.y, p.radius, { x: player.x, y: player.y, width: player.width, height: player.height })) {
+                    // shield up: deflect the pickle back where it came from
+                    if (player.isBlocking && player.shield > 0 && (!p.blockedAt || now - p.blockedAt > 300)) {
+                        p.blockedAt = now;
+                        p.ignorePlayer = player.stateKey;
+                        p.vx = -p.vx * 1.15;
+                        p.vy = p.vy * 0.35 + (Math.random() - 0.5) * 2.4;
+                        p.spin = -p.spin * 1.2;
+                        p.x = p.vx < 0 ? player.x - (p.radius + 6) : player.x + player.width + (p.radius + 6);
+                        player.shield = Math.max(0, player.shield - SHIELD_BLOCK_COST);
+                        addFloatingText(player.x + player.width / 2, player.y - 10, 'BLOCK!', '#9adcf0');
+                        spawnParticles(p.x, p.y, 'power', 8);
+                        audio.sfx.block();
+                        addShake(3, 110);
+                        return;
+                    }
                     const tookDamage = player.takeDamage(now, p);
                     if (!tookDamage) return;
 
@@ -3597,6 +3763,7 @@ function init() {
 
     state.assets.benji.src = 'Benji.png';
     state.assets.miles.src = 'Miles.png';
+    state.assets.bg.src = 'assets/arena_bg.jpg';
 
     const player1 = new Player(100, 100, 'Benji', state.assets.benji);
     player1.controls = { up: 'w', down: 's', left: 'a', right: 'd', shoot: ' ' };
